@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Paisaje en parallax</title>
+<meta name="claude:search" content="Escena de ejemplo a pantalla completa: un paisaje de montañas al atardecer dibujado en siete capas que se desplazan a distinta velocidad para dar profundidad. Se mueve arrastrando con el dedo o el mouse, y con el giroscopio del teléfono cuando la página está alojada en un sitio propio. Efecto parallax, fondo con profundidad, tilt, wallpaper 3D.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600&display=swap" rel="stylesheet">
+<style>
+:root{
+  /* Plan: un solo escenario a pantalla completa con lienzos apilados; arriba flota una barra chica. Un solo tema, a propósito: atardecer. */
+  --sky-top:#10163a; --sky-mid:#4a3873; --sky-low:#f0a070;
+  --ink:#0b1026; --paper:#fbeedd; --accent:#ffc46b;
+  --font:"Bricolage Grotesque",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+  color-scheme:dark;
+}
+html,body{height:100%;margin:0}
+body{background:linear-gradient(var(--sky-top),var(--sky-mid) 55%,var(--sky-low));color:var(--paper);font-family:var(--font);overflow:hidden;-webkit-user-select:none;user-select:none}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+#stage{position:fixed;inset:0;overflow:hidden;touch-action:none;cursor:grab}
+#stage canvas{position:absolute;will-change:transform;pointer-events:none}
+</style>
+<main id="stage" role="img" aria-label="Paisaje de montañas al atardecer en siete capas que se desplazan con parallax"></main>
+
+<style>
+.hud{position:fixed;left:0;right:0;display:flex;justify-content:center;pointer-events:none;
+  padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right))}
+.hud.top{top:0;justify-content:flex-start;padding-top:max(14px,env(safe-area-inset-top))}
+.hud.bottom{bottom:0;padding-bottom:max(18px,env(safe-area-inset-bottom))}
+.tag{margin:0;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--paper);opacity:.72}
+.bar{pointer-events:auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:10px 12px;
+  max-width:34rem;padding:10px 14px;border-radius:18px;
+  background:color-mix(in srgb,var(--ink) 62%,transparent);border:1px solid color-mix(in srgb,var(--paper) 16%,transparent);
+  -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+#status{margin:0;font-size:14px;line-height:1.35;text-align:center;text-wrap:balance;flex:1 1 12rem}
+.bar button{font:600 14px/1 var(--font);padding:10px 14px;border-radius:999px;border:0;cursor:pointer;
+  background:var(--accent);color:var(--ink)}
+.bar button.ghost{background:transparent;color:var(--paper);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--paper) 45%,transparent)}
+.bar button:focus-visible{outline:2px solid var(--paper);outline-offset:3px}
+.bar button[hidden]{display:none}
+</style>
+<div class="hud top"><p class="tag">Escena de ejemplo · 7 capas</p></div>
+<div class="hud bottom">
+  <div class="bar">
+    <p id="status" aria-live="polite">Arrastrá para mover las capas.</p>
+    <button id="motion-btn" type="button" hidden>Activar giroscopio</button>
+    <button id="center-btn" type="button" class="ghost" hidden>Recentrar</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var stage = document.getElementById('stage');
+  var statusEl = document.getElementById('status');
+  var motionBtn = document.getElementById('motion-btn');
+  var centerBtn = document.getElementById('center-btn');
+
+  var OVERSCAN = 0.20;          // cuánto sobresale cada capa por lado, para que nunca se vea el borde
+  var TILT_RANGE = 12;          // grados de inclinación para llegar al desplazamiento máximo
+  var reduceMotion = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  /* ---------- dibujo de las capas ---------- */
+  function rng(seed) {
+    return function () {
+      seed |= 0; seed = seed + 0x6D2B79F5 | 0;
+      var t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+
+  function drawSky(ctx, W, H) {
+    var g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#10163a'); g.addColorStop(0.42, '#3b2f6b');
+    g.addColorStop(0.66, '#a85c7c'); g.addColorStop(0.82, '#f0a070'); g.addColorStop(1, '#ffd29a');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    var r = rng(11), n = Math.round(W * H / 7000);
+    ctx.fillStyle = '#fff6e6';
+    for (var i = 0; i < n; i++) {
+      var x = r() * W, y = r() * r() * H * 0.5;
+      ctx.globalAlpha = (0.25 + r() * 0.75) * (1 - y / (H * 0.5));
+      ctx.beginPath(); ctx.arc(x, y, 0.5 + r() * 1.1, 0, 6.2832); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawMoon(ctx, W, H) {
+    var k = 1 + 2 * OVERSCAN, Wv = W / k, Hv = H / k;
+    var cx = Wv * (OVERSCAN + 0.66), cy = Hv * (OVERSCAN + 0.24), rad = Math.min(Wv, Hv) * 0.075;
+    var glow = ctx.createRadialGradient(cx, cy, rad * 0.6, cx, cy, rad * 5);
+    glow.addColorStop(0, 'rgba(255,226,180,.55)'); glow.addColorStop(0.35, 'rgba(255,190,150,.16)'); glow.addColorStop(1, 'rgba(255,190,150,0)');
+    ctx.fillStyle = glow; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#fff1d6'; ctx.beginPath(); ctx.arc(cx, cy, rad, 0, 6.2832); ctx.fill();
+    ctx.fillStyle = 'rgba(214,170,150,.35)';
+    [[-0.3, -0.2, 0.22], [0.25, 0.3, 0.16], [0.1, -0.4, 0.1]].forEach(function (c) {
+      ctx.beginPath(); ctx.arc(cx + c[0] * rad, cy + c[1] * rad, c[2] * rad, 0, 6.2832); ctx.fill();
+    });
+  }
+
+  function pine(ctx, x, y, h) {
+    var w = h * 0.34;
+    ctx.beginPath();
+    for (var i = 0; i < 3; i++) {
+      var top = y - h + h * 0.26 * i, bot = top + h * 0.46, hw = w * (0.5 + i * 0.25);
+      ctx.moveTo(x, top); ctx.lineTo(x + hw, bot); ctx.lineTo(x - hw, bot); ctx.closePath();
+    }
+    ctx.rect(x - h * 0.03, y - h * 0.06, h * 0.06, h * 0.1);
+    ctx.fill();
+  }
+
+  function ridge(o) {
+    return function (ctx, W, H) {
+      var r = rng(o.seed), waves = [], Hv = H / (1 + 2 * OVERSCAN), off = Hv * OVERSCAN;
+      for (var i = 0; i < 5; i++) waves.push({ f: (0.5 + r() * 0.9) * (i + 1) * o.rough, p: r() * 6.2832, a: 1 / (i * 1.6 + 1) });
+      function line(x) {
+        var u = x / Hv, y = 0;
+        for (var k = 0; k < waves.length; k++) y += Math.sin(u * 6.2832 * waves[k].f + waves[k].p) * waves[k].a;
+        return off + o.base * Hv - y * o.amp * Hv;
+      }
+      var g = ctx.createLinearGradient(0, off + (o.base - o.amp * 1.6) * Hv, 0, Math.min(H, off + (o.base + 0.3) * Hv));
+      g.addColorStop(0, o.top); g.addColorStop(1, o.bottom);
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.moveTo(0, H);
+      for (var x = 0; x <= W + 3; x += 3) ctx.lineTo(x, line(x));
+      ctx.lineTo(W, H); ctx.closePath(); ctx.fill();
+      if (o.pineH) {
+        ctx.fillStyle = o.top;
+        var gap = o.pineGap * Hv;
+        for (var px = r() * gap; px < W; px += gap * (0.35 + r() * 1.3)) {
+          pine(ctx, px, line(px) + 2, o.pineH * Hv * (0.55 + r() * 0.9));
+        }
+      }
+    };
+  }
+
+  // De atrás hacia adelante. depth: 0 = quieto, 1 = se mueve lo máximo.
+  var LAYERS = [
+    { depth: 0.04, draw: drawSky },
+    { depth: 0.10, draw: drawMoon },
+    { depth: 0.20, draw: ridge({ seed: 3,  base: 0.50, amp: 0.060, rough: 0.9, top: '#9483bd', bottom: '#d3a0a6' }) },
+    { depth: 0.36, draw: ridge({ seed: 8,  base: 0.60, amp: 0.065, rough: 1.1, top: '#6d609f', bottom: '#a383a8' }) },
+    { depth: 0.55, draw: ridge({ seed: 21, base: 0.69, amp: 0.060, rough: 1.3, top: '#48437d', bottom: '#73639a', pineH: 0.022, pineGap: 0.03 }) },
+    { depth: 0.78, draw: ridge({ seed: 34, base: 0.78, amp: 0.050, rough: 1.5, top: '#282b5a', bottom: '#423d74', pineH: 0.045, pineGap: 0.05 }) },
+    { depth: 1.00, draw: ridge({ seed: 55, base: 0.87, amp: 0.035, rough: 1.8, top: '#0d1130', bottom: '#161b42', pineH: 0.10,  pineGap: 0.09 }) }
+  ];
+
+  var maxX = 0, maxY = 0;
+  function build() {
+    var vw = stage.clientWidth || window.innerWidth, vh = stage.clientHeight || window.innerHeight;
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var W = Math.round(vw * (1 + 2 * OVERSCAN)), H = Math.round(vh * (1 + 2 * OVERSCAN));
+    maxX = Math.min(vw * OVERSCAN * 0.95, 150);
+    maxY = Math.min(vh * OVERSCAN * 0.55, 60);
+    LAYERS.forEach(function (L) {
+      if (!L.el) { L.el = document.createElement('canvas'); stage.appendChild(L.el); }
+      var c = L.el;
+      c.width = W * dpr; c.height = H * dpr;
+      c.style.width = W + 'px'; c.style.height = H + 'px';
+      c.style.left = -vw * OVERSCAN + 'px'; c.style.top = -vh * OVERSCAN + 'px';
+      var ctx = c.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+      L.draw(ctx, W, H);
+    });
+    lastX = lastY = null;
+  }
+  var resizeTimer;
+  window.addEventListener('resize', function () { clearTimeout(resizeTimer); resizeTimer = setTimeout(build, 150); });
+
+  /* ---------- movimiento ---------- */
+  var target = { x: 0, y: 0 }, cur = { x: 0, y: 0 }, lastX = null, lastY = null;
+  var touched = false, dragging = false, gyroLive = false, tiltBase = null;
+  function clamp(v) { return v < -1 ? -1 : v > 1 ? 1 : v; }
+
+  function frame(t) {
+    if (!touched && !gyroLive && !reduceMotion) {       // vaivén suave hasta que alguien lo mueva
+      target.x = Math.sin(t / 2600) * 0.55; target.y = Math.cos(t / 3400) * 0.35;
+    }
+    cur.x += (target.x - cur.x) * 0.09; cur.y += (target.y - cur.y) * 0.09;
+    var rx = Math.round(cur.x * 1000), ry = Math.round(cur.y * 1000);
+    if (rx !== lastX || ry !== lastY) {
+      lastX = rx; lastY = ry;
+      for (var i = 0; i < LAYERS.length; i++) {
+        var L = LAYERS[i];
+        if (L.el) L.el.style.transform = 'translate3d(' + (cur.x * L.depth * maxX).toFixed(2) + 'px,' + (cur.y * L.depth * maxY).toFixed(2) + 'px,0)';
+      }
+    }
+    requestAnimationFrame(frame);
+  }
+
+  // Dedo o mouse: las capas siguen al puntero.
+  function point(e) {
+    var b = stage.getBoundingClientRect();
+    target.x = clamp(((e.clientX - b.left) / b.width - 0.5) * 2);
+    target.y = clamp(((e.clientY - b.top) / b.height - 0.5) * 2);
+  }
+  stage.addEventListener('pointerdown', function (e) { if (gyroLive) return; touched = true; dragging = true; point(e); });
+  stage.addEventListener('pointermove', function (e) {
+    if (gyroLive) return;
+    if (e.pointerType === 'mouse' || dragging) { touched = true; point(e); }
+  });
+  function release(e) {
+    dragging = false;
+    if (!gyroLive && e.pointerType !== 'mouse') { target.x = 0; target.y = 0; }
+  }
+  window.addEventListener('pointerup', release);
+  window.addEventListener('pointercancel', release);
+
+  // Giroscopio: las capas se corren al revés de la inclinación, como mirar por una ventana.
+  function onTilt(e) {
+    if (e.gamma == null || e.beta == null) return;
+    var ang = (screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle : (window.orientation || 0);
+    var lr = e.gamma, fb = e.beta;
+    if (ang === 90) { lr = e.beta; fb = -e.gamma; }
+    else if (ang === 270 || ang === -90) { lr = -e.beta; fb = e.gamma; }
+    else if (ang === 180) { lr = -e.gamma; fb = -e.beta; }
+    if (!tiltBase || tiltBase.ang !== ang) tiltBase = { lr: lr, fb: fb, ang: ang };
+    // el punto de reposo acompaña despacio a la postura, así no queda trabado en un borde
+    tiltBase.lr += (lr - tiltBase.lr) * 0.002; tiltBase.fb += (fb - tiltBase.fb) * 0.002;
+    target.x = clamp(-(lr - tiltBase.lr) / TILT_RANGE);
+    target.y = clamp(-(fb - tiltBase.fb) / TILT_RANGE);
+    if (!gyroLive) {
+      gyroLive = true; motionBtn.hidden = true; centerBtn.hidden = false;
+      statusEl.textContent = 'Incliná el teléfono para mover las capas.';
+    }
+  }
+  function listenTilt() {
+    window.addEventListener('deviceorientation', onTilt);
+    setTimeout(function () {
+      if (!gyroLive) statusEl.textContent = 'No llegan datos del sensor. Arrastrá con el dedo.';
+    }, 2500);
+  }
+  centerBtn.addEventListener('click', function () { tiltBase = null; });
+
+  var framed; try { framed = window.self !== window.top; } catch (err) { framed = true; }
+  var isTouch = (navigator.maxTouchPoints || 0) > 0;
+  var DOE = window.DeviceOrientationEvent;
+
+  if (framed) {
+    // Dentro de un visor embebido los sensores de movimiento están bloqueados: no se ofrece el botón.
+    statusEl.textContent = isTouch
+      ? 'Arrastrá con el dedo. El giroscopio funciona con este archivo alojado en un sitio https propio.'
+      : 'Mové el mouse para mover las capas.';
+  } else if (DOE && typeof DOE.requestPermission === 'function') {
+    // iOS: el permiso solo se puede pedir desde un toque.
+    motionBtn.hidden = false;
+    statusEl.textContent = 'Activá el giroscopio o arrastrá con el dedo.';
+    motionBtn.addEventListener('click', function () {
+      DOE.requestPermission().then(function (state) {
+        if (state === 'granted') { motionBtn.hidden = true; listenTilt(); }
+        else {
+          motionBtn.hidden = true;
+          statusEl.textContent = 'Permiso denegado. Para volver a pedirlo, cerrá la pestaña y abrila de nuevo. Mientras tanto, arrastrá con el dedo.';
+        }
+      }).catch(function () {
+        statusEl.textContent = 'El sensor necesita una página https. Mientras tanto, arrastrá con el dedo.';
+      });
+    });
+  } else if (DOE && isTouch) {
+    listenTilt();                                         // Android: no pide permiso
+    statusEl.textContent = 'Incliná el teléfono o arrastrá con el dedo.';
+  } else {
+    statusEl.textContent = 'Mové el mouse para mover las capas.';
+  }
+
+  build();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
