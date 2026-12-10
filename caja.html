@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Diorama en caja</title>
-<meta name="claude:search" content="Escena 3D de ejemplo: la pantalla funciona como la boca de una caja con paredes cuadriculadas, y adentro hay un diorama de papel con montañas, pinos, nubes colgadas, una luna y luciérnagas. Al arrastrar con el dedo o el mouse cambia el punto de vista y se ven las paredes laterales, el piso y el techo; alojada en un sitio propio también responde al giroscopio del teléfono o sigue la cabeza con la cámara frontal. Caja de sombras, ventana con profundidad, perspectiva fuera de eje, efecto holograma.">
+<meta name="claude:search" content="Escena 3D de ejemplo: la pantalla funciona como la boca de una caja con paredes cuadriculadas, y adentro hay un diorama de papel con montañas, pinos, nubes, estrella y luna con volumen colgadas de hilos, y luciérnagas. Al arrastrar con el dedo o el mouse cambia el punto de vista y se ven las paredes laterales, el piso y el techo; alojada en un sitio propio también responde al giroscopio del teléfono o sigue la cabeza con la cámara frontal. Caja de sombras, ventana con profundidad, perspectiva fuera de eje, efecto holograma.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600&display=swap" rel="stylesheet">
@@ -96,7 +96,7 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
   var moonLight = new THREE.DirectionalLight(0xffd9b0, 0.85);
   moonLight.position.set(0.6, 1.0, -1.0);
   scene.add(moonLight);
-  var A = 0.5, world = null, flies = [];
+  var A = 0.5, world = null, flies = [], star = null;
   function unitMm() { return (stage.clientHeight || window.innerHeight) * MM_PER_PX / 2; }   // mm por unidad de escena
 
   /* ---------- utilidades de dibujo ---------- */
@@ -169,42 +169,19 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
       c.globalAlpha = 1;
     });
   }
-  function moonTex() {
+  function moonMap() {                        // superficie de la luna, para envolver una esfera
+    return tex(256, 128, function (c, w, h) {
+      c.fillStyle = '#fff1d6'; c.fillRect(0, 0, w, h);
+      var r = rng(19);
+      c.fillStyle = 'rgba(206,160,140,.45)';
+      for (var i = 0; i < 16; i++) { c.beginPath(); c.arc(r() * w, h * (0.15 + r() * 0.7), 3 + r() * 9, 0, 6.2832); c.fill(); }
+    });
+  }
+  function haloTex() {
     return tex(256, 256, function (c, w) {
       var m = w / 2, g = c.createRadialGradient(m, m, w * 0.12, m, m, m);
       g.addColorStop(0, 'rgba(255,226,180,.6)'); g.addColorStop(0.4, 'rgba(255,190,150,.16)'); g.addColorStop(1, 'rgba(255,190,150,0)');
       c.fillStyle = g; c.fillRect(0, 0, w, w);
-      c.fillStyle = '#fff1d6'; c.beginPath(); c.arc(m, m, w * 0.2, 0, 6.2832); c.fill();
-      c.fillStyle = 'rgba(214,170,150,.4)';
-      [[-0.3, -0.2, 0.22], [0.25, 0.3, 0.16], [0.1, -0.4, 0.1]].forEach(function (k) {
-        c.beginPath(); c.arc(m + k[0] * w * 0.2, m + k[1] * w * 0.2, k[2] * w * 0.2, 0, 6.2832); c.fill();
-      });
-    });
-  }
-  function cloudTex(seed, color) {
-    return tex(512, 256, function (c, w, h) {
-      var r = rng(seed);
-      c.fillStyle = color;
-      c.beginPath();
-      for (var i = 0; i < 6; i++) {
-        var x = w * (0.2 + 0.12 * i), rad = h * (0.2 + r() * 0.16) * (1 - Math.abs(i - 2.5) * 0.12);
-        c.moveTo(x + rad, h * 0.66); c.arc(x, h * 0.66 - rad * 0.55, rad, 0, 6.2832);
-      }
-      c.rect(w * 0.14, h * 0.56, w * 0.72, h * 0.14);
-      c.fill();
-      c.clearRect(0, h * 0.7, w, h * 0.3);
-    });
-  }
-  function starTex() {
-    return tex(128, 128, function (c, w) {
-      var m = w / 2;
-      c.shadowColor = '#ffc46b'; c.shadowBlur = 16; c.fillStyle = '#ffc46b';
-      c.beginPath();
-      for (var i = 0; i < 10; i++) {
-        var a = -Math.PI / 2 + i * Math.PI / 5, rad = (i % 2 ? 0.17 : 0.38) * w;
-        c.lineTo(m + Math.cos(a) * rad, m + Math.sin(a) * rad);
-      }
-      c.closePath(); c.fill();
     });
   }
   function glowTex() {
@@ -271,6 +248,48 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     world.add(mesh);
   }
+  // Nubes: racimos de esferas facetadas, achatadas, en una sola malla instanciada.
+  function addClouds(list, s) {
+    var mesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), new THREE.MeshLambertMaterial({ flatShading: true }), list.length * 6);
+    var d = new THREE.Object3D(), c = new THREE.Color(), n = 0;
+    list.forEach(function (k) {
+      var r = rng(k.seed), w = k.w * s, h = w / 2;
+      for (var i = 0; i < 6; i++) {
+        var rad = h * (0.2 + r() * 0.16) * (1 - Math.abs(i - 2.5) * 0.12);
+        d.position.set(k.x + w * (0.12 * i - 0.3), k.y - h * 0.16 + rad * 0.5, k.z + (r() - 0.5) * h * 0.3);
+        d.rotation.set(0, r() * 6.2832, 0);
+        d.scale.set(rad * 1.15, rad * 0.85, rad * 1.05);
+        d.updateMatrix();
+        mesh.setMatrixAt(n, d.matrix); mesh.setColorAt(n, c.set(k.color)); n++;
+      }
+      thread(k.x - w * 0.18, k.y + h * 0.05, k.z); thread(k.x + w * 0.18, k.y + h * 0.05, k.z);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    world.add(mesh);
+  }
+  // Estrella: una pieza gruesa con los cantos biselados, que gira despacio colgada del hilo.
+  function addStar(x, y, z, size) {
+    var sh = new THREE.Shape();
+    for (var i = 0; i < 10; i++) {
+      var a = Math.PI / 2 + i * Math.PI / 5, rad = i % 2 ? 0.42 : 1;
+      if (i === 0) sh.moveTo(Math.cos(a) * rad, Math.sin(a) * rad); else sh.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+    }
+    var g = new THREE.ExtrudeGeometry(sh, { depth: 0.26, steps: 1, bevelEnabled: true, bevelThickness: 0.16, bevelSize: 0.13, bevelSegments: 1 });
+    g.translate(0, 0, -0.13);
+    var m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: 0xffc46b, emissive: 0x3a2408, flatShading: true }));
+    m.scale.setScalar(size * 0.44); m.position.set(x, y, z); m.rotation.y = 0.45;
+    world.add(m);
+    card(x, y, z - size * 0.2, size * 2.1, size * 2.1, glowTex(), true).material.opacity = 0.5;
+    thread(x, y + size * 0.4, z);
+    return m;
+  }
+  function addMoon(x, y, z, rad) {
+    var m = new THREE.Mesh(new THREE.SphereGeometry(rad, 28, 18), new THREE.MeshLambertMaterial({ map: moonMap(), emissive: 0x40382e }));
+    m.position.set(x, y, z); m.rotation.y = -1.2; world.add(m);
+    card(x, y, z, rad * 5, rad * 5, haloTex());
+    thread(x, y + rad, z);
+  }
   function addCabin(x, y, z, s, color) {
     var w = 0.13 * s, h = 0.085 * s, d = 0.085 * s, roofH = 0.07 * s;
     var mat = new THREE.MeshLambertMaterial({ color: color, flatShading: true });
@@ -329,17 +348,14 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
     });
     addPines(pines);
 
-    // Luna, nubes y estrella: cartulinas colgadas del techo con hilo.
-    card(A * 0.34, 0.5, -1.92, 0.62 * s, 0.62 * s, moonTex());
-    thread(A * 0.34, 0.5 + 0.12 * s, -1.92);
-    [[-0.38, 0.6, -1.3, 0.46, 5, 'rgba(236,214,232,.95)'], [0.42, 0.78, -0.92, 0.4, 9, 'rgba(214,196,226,.95)'], [-0.12, 0.88, -0.18, 0.34, 14, 'rgba(190,176,214,.95)']]
-      .forEach(function (k) {
-        var w = k[3] * s, h = w / 2, x = A * k[0];
-        card(x, k[1], k[2], w, h, cloudTex(k[4], k[5]));
-        thread(x - w * 0.18, k[1] + h * 0.1, k[2]); thread(x + w * 0.18, k[1] + h * 0.1, k[2]);
-      });
-    card(-A * 0.6, 0.36, -0.55, 0.17 * s, 0.17 * s, starTex());
-    thread(-A * 0.6, 0.36 + 0.06 * s, -0.55);
+    // Luna, nubes y estrella: piezas con volumen, colgadas del techo con hilo.
+    addMoon(A * 0.34, 0.5, -1.86, 0.12 * s);
+    addClouds([
+      { x: -A * 0.38, y: 0.6,  z: -1.3,  w: 0.46, seed: 5,  color: '#b9a8c4' },
+      { x: A * 0.42,  y: 0.78, z: -0.92, w: 0.4,  seed: 9,  color: '#a898bd' },
+      { x: -A * 0.12, y: 0.88, z: -0.2,  w: 0.34, seed: 14, color: '#9488b2' }
+    ], s);
+    star = addStar(-A * 0.6, 0.36, -0.55, 0.17 * s);
 
     // Luciérnagas: algunas quedan por delante de la pantalla.
     var r = rng(77);
@@ -359,6 +375,7 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
   /* ---------- dónde está el ojo ---------- */
   // Modo manual (vaivén, dedo, mouse): target y cur son la dirección del ojo, como seno del ángulo por eje.
   var target = { x: 0.16, y: 0.1 }, cur = { x: 0.16, y: 0.1 };
+  var showFps = new URLSearchParams(location.search).get('fps') != null, fpsN = 0, fpsT = 0, tagEl = document.querySelector('.tag');   // ?fps muestra los cuadros por segundo
   var eye = { x: 0.8, y: 0.5, z: EYE_DIST };            // posición del ojo respecto de la pantalla, ya suavizada
   var touched = false, dragging = false;
   // Modo seguimiento (giroscopio, cámara o los dos): la cabeza se guarda como un punto fijo en el mundo, Pw.
@@ -466,6 +483,11 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
         f.position.set(u.x + Math.sin(s * u.f + u.p) * 0.06, u.y + Math.sin(s * u.f * 0.8 + u.q) * 0.07, u.z + Math.sin(s * u.f * 0.6 + u.p + u.q) * 0.04);
         f.material.opacity = 0.55 + 0.45 * Math.sin(s * 1.7 * u.f + u.q);
       }
+    }
+    if (star && !reduceMotion) star.rotation.y = Math.sin(t / 1300) * 0.7;
+    if (showFps) {
+      fpsN++;
+      if (t - fpsT >= 500) { tagEl.textContent = 'Diorama de ejemplo \u00b7 ' + Math.round(fpsN * 1000 / (t - fpsT)) + ' fps'; fpsN = 0; fpsT = t; }
     }
     renderer.render(scene, camera);
     requestAnimationFrame(frame);
