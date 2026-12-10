@@ -368,7 +368,7 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
   var Rnow = ID, Rhist = [], Pw = null, gyroLive = false, camLive = false, camLocked = false, camSeen = 0, outliers = 0;
   // Velocidad de giro del teléfono (rad/s, en sus propios ejes), para adelantar la imagen al momento en que
   // el cuadro llega a la pantalla. Sin eso la escena va unos 40-50 ms atrasada respecto del marco y "nada".
-  var wBody = [0, 0, 0], Rprev = null, tPrev = 0, tLast = 0;
+  var wBody = [0, 0, 0], wSlow = [0, 0, 0], wInst = 0, Rprev = null, tPrev = 0, tLast = 0;
   var qs = new URLSearchParams(location.search);
   var LEAD = Math.min(120, Math.max(0, parseFloat(qs.get('lead')) || 45)) / 1000;   // ?lead=NN para ajustar, en ms
 
@@ -410,9 +410,26 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
     if (!gyroLive) return Rnow;
     var now = performance.now(), age = now - tLast;
     if (age > 150) return Rnow;                          // el sensor se detuvo: no se inventa movimiento
-    var sp = spinDeg(), gain = sp <= 2 ? 0 : sp >= 10 ? 1 : (sp - 2) / 8;   // quieto no se adelanta nada: evita temblor
+    // Solo se adelanta en giros sostenidos. El pulso de la mano es rápido pero va y viene: su velocidad
+    // promediada es chica, así que no dispara la predicción (que si no lo amplificaría).
+    var sp = len(wSlow) / RAD, gain = sp <= 8 ? 0 : sp >= 25 ? 1 : (sp - 8) / 17;
+    var wb = len(wBody);
+    if (wb > 1e-6 && wInst < wb) gain *= wInst / wb;       // si la última lectura ya frenó, no se sigue de largo
     var dt = Math.min(0.09, age / 1000 + LEAD) * gain;
     return rotAdvance(Rnow, [wBody[0] * dt, wBody[1] * dt, wBody[2] * dt]);
+  }
+  // Filtro que se adapta a la velocidad: con el teléfono casi quieto alisa fuerte (absorbe el pulso);
+  // cuando hay un movimiento decidido casi no alisa, para no agregar atraso.
+  var CALM_HZ = Math.min(10, Math.max(0.2, parseFloat(qs.get('calma')) || 1.0)), CALM_BETA = 6, calmS = null;
+  function calmHead(h, now) {
+    if (!calmS || now - calmS.t > 300) { calmS = { x: h.slice(), d: [0, 0, 0], t: now }; return h; }
+    var dt = Math.max(0.001, (now - calmS.t) / 1000), i; calmS.t = now;
+    function alpha(hz) { return 1 / (1 + 1 / (2 * Math.PI * hz * dt)); }
+    var ad = alpha(1);
+    for (i = 0; i < 3; i++) calmS.d[i] += ad * ((h[i] - calmS.x[i]) / dt - calmS.d[i]);
+    var ax = alpha(CALM_HZ + CALM_BETA * len(calmS.d));
+    for (i = 0; i < 3; i++) calmS.x[i] += ax * (h[i] - calmS.x[i]);
+    return calmS.x.slice();
   }
   function recenter() { Pw = toWorld(Rnow, screenToDev([0, 0, EYE_DIST])); }
 
@@ -420,6 +437,7 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
     var gx, gy, gz, k;
     if ((gyroLive || camLive) && Pw) {
       var h = devToScreen(toDevice(orientationNow(), Pw));
+      if (gyroLive) h = calmHead(h, performance.now());
       gx = h[0]; gy = h[1]; gz = h[2]; k = gyroLive ? 1 : 0.35;
     } else {
       if (!touched && !reduceMotion) {                   // vaivén suave hasta que alguien lo mueva
@@ -492,10 +510,12 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
     var ts = (e.timeStamp > 0 && Math.abs(now - e.timeStamp) < 250) ? e.timeStamp : now;
     if (Rprev) {
       var dt = (ts - tPrev) / 1000;
-      if (dt > 0.2) { wBody = [0, 0, 0]; Rprev = R; tPrev = ts; }
+      if (dt > 0.2) { wBody = [0, 0, 0]; wSlow = [0, 0, 0]; wInst = 0; Rprev = R; tPrev = ts; }
       else if (dt > 0.004) {                             // lecturas pegadas (llegan en tanda) se juntan con la siguiente
         var w = rotLog(relRot(Rprev, R));
+        wInst = len(w) / dt;
         wBody = [wBody[0] + 0.5 * (w[0] / dt - wBody[0]), wBody[1] + 0.5 * (w[1] / dt - wBody[1]), wBody[2] + 0.5 * (w[2] / dt - wBody[2])];
+        wSlow = [wSlow[0] + 0.2 * (w[0] / dt - wSlow[0]), wSlow[1] + 0.2 * (w[1] / dt - wSlow[1]), wSlow[2] + 0.2 * (w[2] / dt - wSlow[2])];
         Rprev = R; tPrev = ts;
       }
     } else { Rprev = R; tPrev = ts; }
@@ -668,7 +688,7 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
   if (!framed && !canAskMotion && DOE && isTouch) listenTilt();   // Android y otros: no piden permiso
 
   // Para revisar valores desde la consola.
-  window.__diorama = { eye: eye, head: function () { return Pw ? devToScreen(toDevice(orientationNow(), Pw)) : null; }, raw: function () { return Pw ? devToScreen(toDevice(Rnow, Pw)) : null; }, spin: spinDeg };
+  window.__diorama = { eye: eye, head: function () { return Pw ? calmHead(devToScreen(toDevice(orientationNow(), Pw)), performance.now()) : null; }, raw: function () { return Pw ? devToScreen(toDevice(Rnow, Pw)) : null; }, spin: spinDeg };
   build();
   requestAnimationFrame(frame);
 })();
