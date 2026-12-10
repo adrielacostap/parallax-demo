@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Diorama en caja</title>
-<meta name="claude:search" content="Escena 3D de ejemplo: la pantalla funciona como la boca de una caja con paredes cuadriculadas, y adentro hay un diorama de papel con montañas, pinos, nubes colgadas, una luna y luciérnagas. Al arrastrar con el dedo o el mouse cambia el punto de vista y se ven las paredes laterales, el piso y el techo; alojada en un sitio propio también responde al giroscopio del teléfono. Caja de sombras, ventana con profundidad, perspectiva fuera de eje, efecto holograma.">
+<meta name="claude:search" content="Escena 3D de ejemplo: la pantalla funciona como la boca de una caja con paredes cuadriculadas, y adentro hay un diorama de papel con montañas, pinos, nubes colgadas, una luna y luciérnagas. Al arrastrar con el dedo o el mouse cambia el punto de vista y se ven las paredes laterales, el piso y el techo; alojada en un sitio propio también responde al giroscopio del teléfono o sigue la cabeza con la cámara frontal. Caja de sombras, ventana con profundidad, perspectiva fuera de eje, efecto holograma.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600&display=swap" rel="stylesheet">
@@ -26,9 +26,11 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
 <style>
 #stage{position:fixed;inset:0;touch-action:none;cursor:grab}
 #gl{display:block;width:100%;height:100%}
+#cam{position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none}
 </style>
 <main id="stage" role="img" aria-label="Caja con un diorama de montañas, pinos, nubes colgadas y luna; el punto de vista cambia al mover el teléfono o arrastrar">
   <canvas id="gl"></canvas>
+  <video id="cam" playsinline muted autoplay aria-hidden="true"></video>
 </main>
 
 <style>
@@ -47,13 +49,16 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
 .bar button.ghost{background:transparent;color:var(--paper);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--paper) 45%,transparent)}
 .bar button:focus-visible{outline:2px solid var(--paper);outline-offset:3px}
 .bar button[hidden]{display:none}
+.bar button:disabled{opacity:.55;cursor:default}
 </style>
 <div class="hud top"><p class="tag">Diorama de ejemplo</p></div>
 <div class="hud bottom">
   <div class="bar">
     <p id="status" aria-live="polite">Arrastrá para mirar dentro de la caja.</p>
     <button id="motion-btn" type="button" hidden>Activar giroscopio</button>
+    <button id="cam-btn" type="button" hidden>Seguir mi cabeza</button>
     <button id="center-btn" type="button" class="ghost" hidden>Recentrar</button>
+    <button id="camoff-btn" type="button" class="ghost" hidden>Apagar cámara</button>
   </div>
 </div>
 
@@ -66,12 +71,14 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
   var statusEl = document.getElementById('status');
   var motionBtn = document.getElementById('motion-btn');
   var centerBtn = document.getElementById('center-btn');
+  var camBtn = document.getElementById('cam-btn');
+  var camOffBtn = document.getElementById('camoff-btn');
+  var video = document.getElementById('cam');
   if (!window.THREE) { statusEl.textContent = 'No se pudo cargar el motor 3D. Revisá la conexión y recargá la página.'; return; }
 
   /* Unidades: la pantalla mide 2 de alto y 2*A de ancho, y está en z = 0. La caja va hacia z negativo. */
   var D = 2.0;          // fondo de la caja
   var EYE_DIST = 3.2;   // distancia del ojo a la pantalla, en reposo
-  var GAIN = 0.8;       // cuánto del giro real se traslada al ojo
   var RAD = Math.PI / 180;
   var reduceMotion = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -308,24 +315,40 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
   window.addEventListener('resize', function () { clearTimeout(resizeTimer); resizeTimer = setTimeout(build, 150); });
 
   /* ---------- punto de vista ---------- */
-  // target y cur son el desplazamiento del ojo respecto del centro, como seno del ángulo (-0.8 a 0.8).
+  // target y cur son la dirección del ojo vista desde la pantalla, como seno del ángulo en cada eje.
   var target = { x: 0.16, y: 0.1 }, cur = { x: 0.16, y: 0.1 };
+  var eye = { x: 0.5, y: 0.3, z: EYE_DIST };            // posición del ojo, en unidades de la escena
+  var camGoal = { x: 0, y: 0, z: EYE_DIST }, camLive = false, camSeen = 0;
   var touched = false, dragging = false, gyroLive = false, Z0 = null;
-  function clamp(v) { return v < -0.8 ? -0.8 : v > 0.8 ? 0.8 : v; }
+  function clamp(v) { return v < -0.999 ? -0.999 : v > 0.999 ? 0.999 : v; }
+  function lim(v, m) { return v < -m ? -m : v > m ? m : v; }
+  function screenAngle() {
+    return (screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle : (window.orientation || 0);
+  }
 
   function frame(t) {
-    if (!touched && !gyroLive && !reduceMotion) {       // vaivén suave hasta que alguien lo mueva
-      target.x = Math.sin(t / 2400) * 0.34; target.y = 0.06 + Math.cos(t / 3100) * 0.2;
+    var gx, gy, gz, k;
+    if (camLive) {
+      // Cámara: posición real de la cabeza. Si se pierde la cara, vuelve despacio al centro.
+      if (t - camSeen > 1500) { camGoal.x *= 0.97; camGoal.y *= 0.97; camGoal.z += (EYE_DIST - camGoal.z) * 0.03; }
+      gx = camGoal.x; gy = camGoal.y; gz = camGoal.z; k = 0.3;
+    } else {
+      if (!touched && !gyroLive && !reduceMotion) {     // vaivén suave hasta que alguien lo mueva
+        target.x = Math.sin(t / 2400) * 0.3; target.y = 0.06 + Math.cos(t / 3100) * 0.18;
+      }
+      var kk = gyroLive ? 0.3 : 0.12;
+      cur.x += (target.x - cur.x) * kk; cur.y += (target.y - cur.y) * kk;
+      // Sin topes: el ojo queda a distancia fija y en el ángulo real. Casi de canto, la ventana
+      // se aplasta y solo se ve la pared de enfrente, como en una caja de verdad.
+      gx = EYE_DIST * cur.x; gy = EYE_DIST * cur.y;
+      gz = EYE_DIST * Math.sqrt(Math.max(0.0006, 1 - cur.x * cur.x - cur.y * cur.y));
+      k = 0.6;
     }
-    var k = gyroLive ? 0.22 : 0.1;
-    cur.x += (target.x - cur.x) * k; cur.y += (target.y - cur.y) * k;
+    eye.x += (gx - eye.x) * k; eye.y += (gy - eye.y) * k; eye.z += (gz - eye.z) * k;
 
-    // Perspectiva fuera de eje: la pantalla es una ventana fija y la cámara es el ojo que se mueve.
-    // Tope suave: al girar de más se ven sobre todo las paredes, pero el diorama no se pierde del todo.
-    var mx = Math.min(A * 2.6, 1.8), my = 1.6;
-    var ex = mx * Math.tanh(EYE_DIST * GAIN * cur.x / mx), ey = my * Math.tanh(EYE_DIST * GAIN * cur.y / my);
-    var ez = EYE_DIST * Math.max(0.5, Math.sqrt(Math.max(0, 1 - cur.x * cur.x - cur.y * cur.y)));
-    var n = 0.05, far = 30;
+    // Perspectiva fuera de eje: la pantalla es una ventana fija y la cámara 3D es el ojo que se mueve.
+    var ex = eye.x, ey = eye.y, ez = Math.max(0.06, eye.z);
+    var n = Math.min(0.05, ez * 0.5), far = 40;
     camera.position.set(ex, ey, ez);
     camera.updateMatrixWorld();
     camera.projectionMatrix.makePerspective((-A - ex) * n / ez, (A - ex) * n / ez, (1 - ey) * n / ez, (-1 - ey) * n / ez, n, far);
@@ -343,20 +366,20 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
     requestAnimationFrame(frame);
   }
 
-  // Dedo o mouse: el ojo se va hacia donde está el puntero.
+  // Dedo o mouse: el ojo se va hacia donde está el puntero; en el borde queda casi de canto.
   function point(e) {
     var b = stage.getBoundingClientRect();
-    target.x = clamp(((e.clientX - b.left) / b.width - 0.5) * 1.1);
-    target.y = clamp(-((e.clientY - b.top) / b.height - 0.5) * 1.0);
+    target.x = clamp(Math.sin(((e.clientX - b.left) / b.width - 0.5) * 2.9));
+    target.y = clamp(Math.sin(-((e.clientY - b.top) / b.height - 0.5) * 2.9));
   }
-  stage.addEventListener('pointerdown', function (e) { if (gyroLive) return; touched = true; dragging = true; point(e); });
+  stage.addEventListener('pointerdown', function (e) { if (gyroLive || camLive) return; touched = true; dragging = true; point(e); });
   stage.addEventListener('pointermove', function (e) {
-    if (gyroLive) return;
+    if (gyroLive || camLive) return;
     if (e.pointerType === 'mouse' || dragging) { touched = true; point(e); }
   });
   function release(e) {
     dragging = false;
-    if (!gyroLive && e.pointerType !== 'mouse') { target.x = 0; target.y = 0; }
+    if (!gyroLive && !camLive && e.pointerType !== 'mouse') { target.x = 0; target.y = 0; }
   }
   window.addEventListener('pointerup', release);
   window.addEventListener('pointercancel', release);
@@ -374,52 +397,144 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
     if (!Z0) Z0 = Z;
     var dx = X[0] * Z0[0] + X[1] * Z0[1] + X[2] * Z0[2];
     var dy = Y[0] * Z0[0] + Y[1] * Z0[1] + Y[2] * Z0[2];
-    var ang = ((screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle : (window.orientation || 0)) * RAD;
+    var ang = screenAngle() * RAD;
     target.x = clamp(dx * Math.cos(ang) - dy * Math.sin(ang));
     target.y = clamp(dx * Math.sin(ang) + dy * Math.cos(ang));
-    if (!gyroLive) {
-      gyroLive = true; motionBtn.hidden = true; centerBtn.hidden = false;
-      statusEl.textContent = 'Girá el teléfono para mirar las paredes de la caja.';
-    }
+    if (!gyroLive) { gyroLive = true; refreshUi(); }
   }
   function listenTilt() {
     window.addEventListener('deviceorientation', onTilt);
     setTimeout(function () {
-      if (!gyroLive) statusEl.textContent = 'No llegan datos del sensor. Arrastrá con el dedo.';
+      if (!gyroLive && !camLive) statusEl.textContent = 'No llegan datos del sensor. Arrastrá con el dedo.';
     }, 2500);
   }
   centerBtn.addEventListener('click', function () { Z0 = null; });
   window.addEventListener('orientationchange', function () { Z0 = null; });
 
+  /* ---------- cámara: seguir la cabeza ---------- */
+  var MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
+  var MODEL = 'models/blaze_face_short_range.tflite';
+  var IPD_MM = 63;      // distancia típica entre pupilas; con eso se saca la escala real de la imagen
+  var CAM_F = 0.66;     // distancia focal de la cámara frontal, como fracción del lado largo de la imagen
+  var detector = null, camStream = null, lastVT = -1, camNote = '';
+
+  function camOffset() {                                 // dónde está la cámara respecto del centro de la pantalla
+    var ang = screenAngle();
+    if (!isTouch || ang === 0) return [0, 1.06];
+    if (ang === 90) return [-A - 0.06, 0];
+    if (ang === 270 || ang === -90) return [A + 0.06, 0];
+    return [0, -1.06];
+  }
+  function onFace(kp) {
+    var W = video.videoWidth, H = video.videoHeight;
+    var rx = kp[0].x * W, ry = kp[0].y * H, lx = kp[1].x * W, ly = kp[1].y * H;
+    var ipd = Math.sqrt((lx - rx) * (lx - rx) + (ly - ry) * (ly - ry));
+    if (!(ipd > 3)) return;
+    var mm = IPD_MM / ipd;                               // milímetros por píxel a la distancia de la cara
+    var unit = (stage.clientHeight || window.innerHeight) * (isTouch ? 0.16 : 0.2646) / 2;   // mm por unidad de escena
+    var off = camOffset();
+    // La imagen de la cámara frontal no viene espejada: lo que está a tu derecha aparece a la izquierda.
+    camGoal.x = lim(-((rx + lx) / 2 - W / 2) * mm / unit + off[0], 8);
+    camGoal.y = lim(-((ry + ly) / 2 - H / 2) * mm / unit + off[1], 8);
+    camGoal.z = Math.min(16, Math.max(0.3, CAM_F * Math.max(W, H) * mm / unit));
+    camSeen = performance.now();
+  }
+  function camLoop() {
+    if (!camLive) return;
+    if (video.readyState >= 2 && video.currentTime !== lastVT) {
+      lastVT = video.currentTime;
+      var res = null;
+      try { res = detector.detectForVideo(video, performance.now()); } catch (err) { res = null; }
+      if (res && res.detections && res.detections.length) {
+        var best = null, area = -1;
+        res.detections.forEach(function (d) {
+          var b = d.boundingBox, ar = b ? b.width * b.height : 0;
+          if (ar > area && d.keypoints && d.keypoints.length >= 2) { area = ar; best = d; }
+        });
+        if (best) onFace(best.keypoints);
+      }
+    }
+    var note = performance.now() - camSeen < 1200
+      ? 'Siguiendo tu cabeza: movete o girá el teléfono. La imagen se procesa en el teléfono y no se envía a ningún lado.'
+      : 'No encuentro tu cara. Poné el teléfono de frente y con algo de luz.';
+    if (note !== camNote) { camNote = note; statusEl.textContent = note; }
+    requestAnimationFrame(camLoop);
+  }
+  function stopCam() {
+    camLive = false; camNote = '';
+    if (camStream) camStream.getTracks().forEach(function (tr) { tr.stop(); });
+    camStream = null; video.srcObject = null;
+    camBtn.disabled = false;
+    refreshUi();
+  }
+  camBtn.addEventListener('click', function () {
+    camBtn.disabled = true;
+    statusEl.textContent = 'Pidiendo permiso para la cámara…';
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false })
+      .then(function (stream) {
+        camStream = stream; video.srcObject = stream;
+        return video.play().catch(function () {});
+      })
+      .then(function () {
+        if (detector) return detector;
+        statusEl.textContent = 'Cargando el seguimiento de cara (unos MB la primera vez)…';
+        return import(MP + '/vision_bundle.mjs').then(function (m) {
+          return m.FilesetResolver.forVisionTasks(MP + '/wasm').then(function (fs) {
+            return m.FaceDetector.createFromOptions(fs, {
+              baseOptions: { modelAssetPath: MODEL, delegate: 'CPU' },
+              runningMode: 'VIDEO', minDetectionConfidence: 0.5
+            });
+          });
+        });
+      })
+      .then(function (d) {
+        detector = d; camLive = true; camSeen = performance.now(); camNote = '';
+        refreshUi(); camLoop();
+      })
+      .catch(function (err) {
+        stopCam();
+        statusEl.textContent = (err && (err.name === 'NotAllowedError' || err.name === 'SecurityError'))
+          ? 'Permiso de cámara denegado. Para volver a pedirlo, recargá la página.'
+          : 'No se pudo iniciar el seguimiento de cara. Revisá la conexión y probá de nuevo.';
+      });
+  });
+  camOffBtn.addEventListener('click', stopCam);
+
+  /* ---------- qué se ofrece según dónde corre la página ---------- */
   var framed; try { framed = window.self !== window.top; } catch (err) { framed = true; }
   var isTouch = (navigator.maxTouchPoints || 0) > 0;
   var DOE = window.DeviceOrientationEvent;
+  var canAskMotion = !framed && DOE && typeof DOE.requestPermission === 'function', motionAsked = false;
+  var canCam = !framed && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function';
 
-  if (framed) {
-    // Dentro de un visor embebido los sensores de movimiento están bloqueados: no se ofrece el botón.
-    statusEl.textContent = isTouch
-      ? 'Arrastrá con el dedo para mirar dentro de la caja. El giroscopio funciona con esta página alojada en un sitio https propio.'
+  function refreshUi() {
+    motionBtn.hidden = camLive || gyroLive || !canAskMotion || motionAsked;
+    centerBtn.hidden = camLive || !gyroLive;
+    camBtn.hidden = camLive || !canCam;
+    camOffBtn.hidden = !camLive;
+    if (camLive) return;                                 // en modo cámara el texto lo maneja camLoop
+    if (gyroLive) statusEl.textContent = 'Girá el teléfono: casi de canto se ve solo la pared.';
+    else if (framed) statusEl.textContent = isTouch
+      ? 'Arrastrá con el dedo para mirar dentro de la caja. El giroscopio y la cámara funcionan con esta página alojada en un sitio https propio.'
       : 'Mové el mouse para mirar dentro de la caja.';
-  } else if (DOE && typeof DOE.requestPermission === 'function') {
-    // iOS: el permiso solo se puede pedir desde un toque.
-    motionBtn.hidden = false;
-    statusEl.textContent = 'Activá el giroscopio o arrastrá con el dedo.';
-    motionBtn.addEventListener('click', function () {
-      DOE.requestPermission().then(function (state) {
-        motionBtn.hidden = true;
-        if (state === 'granted') listenTilt();
-        else statusEl.textContent = 'Permiso denegado. Para volver a pedirlo, cerrá la pestaña y abrila de nuevo. Mientras tanto, arrastrá con el dedo.';
-      }).catch(function () {
-        statusEl.textContent = 'El sensor necesita una página https. Mientras tanto, arrastrá con el dedo.';
-      });
-    });
-  } else if (DOE && isTouch) {
-    listenTilt();                                         // Android: no pide permiso
-    statusEl.textContent = 'Girá el teléfono o arrastrá con el dedo.';
-  } else {
-    statusEl.textContent = 'Mové el mouse para mirar dentro de la caja.';
+    else if (!motionBtn.hidden) statusEl.textContent = 'Elegí cómo mirar: giroscopio, cámara o arrastrando con el dedo.';
+    else statusEl.textContent = isTouch ? 'Girá el teléfono o arrastrá con el dedo.' : 'Mové el mouse para mirar dentro de la caja.';
   }
 
+  // iOS: el permiso de movimiento solo se puede pedir desde un toque.
+  motionBtn.addEventListener('click', function () {
+    DOE.requestPermission().then(function (state) {
+      motionAsked = true; refreshUi();
+      if (state === 'granted') listenTilt();
+      else statusEl.textContent = 'Permiso denegado. Para volver a pedirlo, cerrá la pestaña y abrila de nuevo. Mientras tanto, arrastrá con el dedo.';
+    }).catch(function () {
+      statusEl.textContent = 'El sensor necesita una página https. Mientras tanto, arrastrá con el dedo.';
+    });
+  });
+  refreshUi();
+  if (!framed && !canAskMotion && DOE && isTouch) listenTilt();   // Android y otros: no piden permiso
+
+  window.__diorama = { eye: eye, camGoal: camGoal };     // para revisar valores desde la consola
   build();
   requestAnimationFrame(frame);
 })();
