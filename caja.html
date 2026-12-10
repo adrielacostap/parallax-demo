@@ -77,10 +77,12 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
   if (!window.THREE) { statusEl.textContent = 'No se pudo cargar el motor 3D. Revisá la conexión y recargá la página.'; return; }
 
   /* Unidades: la pantalla mide 2 de alto y 2*A de ancho, y está en z = 0. La caja va hacia z negativo. */
-  var D = 2.0;          // fondo de la caja
-  var EYE_DIST = 3.2;   // distancia del ojo a la pantalla, en reposo
+  var D = 2.0;                              // fondo de la caja
   var RAD = Math.PI / 180;
   var reduceMotion = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var isTouch = (navigator.maxTouchPoints || 0) > 0;
+  var MM_PER_PX = isTouch ? 0.166 : 0.2646; // tamaño real de un píxel CSS (teléfono / monitor)
+  var EYE_DIST = 5;                         // distancia del ojo en reposo; se recalcula según la pantalla
 
   var renderer;
   try { renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true }); }
@@ -89,7 +91,13 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
   renderer.setClearColor(0x090c22);
   var scene = new THREE.Scene();
   var camera = new THREE.PerspectiveCamera();
+  // Luz de luna desde atrás, arriba y a la derecha: deja las caras de frente en sombra y marca los cantos.
+  scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+  var moonLight = new THREE.DirectionalLight(0xffd9b0, 0.85);
+  moonLight.position.set(0.6, 1.0, -1.0);
+  scene.add(moonLight);
   var A = 0.5, world = null, flies = [];
+  function unitMm() { return (stage.clientHeight || window.innerHeight) * MM_PER_PX / 2; }   // mm por unidad de escena
 
   /* ---------- utilidades de dibujo ---------- */
   function rng(seed) {
@@ -107,11 +115,6 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
     t.anisotropy = renderer.capabilities.getMaxAnisotropy();
     return t;
   }
-  // Textura para un plano que ocupa toda la sección de la caja. Se dibuja en unidades lógicas: alto 1000, ancho 1000*A.
-  function sectionTex(draw) {
-    var tw = A >= 0.8 ? 1024 : 512, th = A >= 1.3 ? 512 : 1024, LW = 1000 * A, LH = 1000;
-    return tex(tw, th, function (c) { c.scale(tw / LW, th / LH); draw(c, LW, LH); });
-  }
   function quad(p, material, order) {       // p: 4 esquinas en el orden de uv (0,0) (1,0) (1,1) (0,1)
     var g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute([].concat(p[0], p[1], p[2], p[3]), 3));
@@ -123,7 +126,7 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
     return m;
   }
   function orderOf(z) { return Math.round((z + D) * 100) + 10; }   // lo más lejano se dibuja primero
-  function card(x, y, z, w, h, map, additive) {                   // plano paralelo a la pantalla
+  function card(x, y, z, w, h, map, additive) {                   // cartulina paralela a la pantalla
     var mat = new THREE.MeshBasicMaterial({ map: map, transparent: true, depthWrite: false, side: THREE.DoubleSide });
     if (additive) mat.blending = THREE.AdditiveBlending;
     return quad([[x - w / 2, y - h / 2, z], [x + w / 2, y - h / 2, z], [x + w / 2, y + h / 2, z], [x - w / 2, y + h / 2, z]], mat, orderOf(z));
@@ -149,7 +152,9 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
     });
   }
   function skyTex() {
-    return sectionTex(function (c, W, H) {
+    var tw = A >= 0.8 ? 1024 : 512, th = A >= 1.3 ? 512 : 1024, W = 1000 * A, H = 1000;
+    return tex(tw, th, function (c) {
+      c.scale(tw / W, th / H);
       var g = c.createLinearGradient(0, 0, 0, H);
       g.addColorStop(0, '#10163a'); g.addColorStop(0.36, '#3b2f6b'); g.addColorStop(0.58, '#a85c7c');
       g.addColorStop(0.74, '#f0a070'); g.addColorStop(1, '#ffd29a');
@@ -162,49 +167,6 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
         c.beginPath(); c.arc(x, y, 1.2 + r() * 2.4, 0, 6.2832); c.fill();
       }
       c.globalAlpha = 1;
-    });
-  }
-  function pine(c, x, y, h) {
-    var w = h * 0.34;
-    c.beginPath();
-    for (var i = 0; i < 3; i++) {
-      var top = y - h + h * 0.26 * i, bot = top + h * 0.46, hw = w * (0.5 + i * 0.25);
-      c.moveTo(x, top); c.lineTo(x + hw, bot); c.lineTo(x - hw, bot); c.closePath();
-    }
-    c.rect(x - h * 0.03, y - h * 0.06, h * 0.06, h * 0.1);
-    c.fill();
-  }
-  function ridgeTex(o) {
-    return sectionTex(function (c, W, H) {
-      var r = rng(o.seed), waves = [];
-      for (var i = 0; i < 5; i++) waves.push({ f: (0.5 + r() * 0.9) * (i + 1) * o.rough, p: r() * 6.2832, a: 1 / (i * 1.6 + 1) });
-      function line(x) {
-        var u = x / H, y = 0;
-        for (var k = 0; k < waves.length; k++) y += Math.sin(u * 6.2832 * waves[k].f + waves[k].p) * waves[k].a;
-        return o.base * H - y * o.amp * H;
-      }
-      var g = c.createLinearGradient(0, (o.base - o.amp * 1.6) * H, 0, Math.min(H, (o.base + 0.32) * H));
-      g.addColorStop(0, o.top); g.addColorStop(1, o.bottom);
-      c.fillStyle = g;
-      c.beginPath(); c.moveTo(0, H);
-      for (var x = 0; x <= W + 3; x += 3) c.lineTo(x, line(x));
-      c.lineTo(W, H); c.closePath(); c.fill();
-      c.strokeStyle = o.edge; c.lineWidth = 3; c.beginPath();          // canto del papel, apenas iluminado
-      for (x = 0; x <= W + 3; x += 3) { if (x === 0) c.moveTo(x, line(x)); else c.lineTo(x, line(x)); }
-      c.stroke();
-      c.fillStyle = o.top;
-      if (o.pineH) {
-        var gap = o.pineGap * H;
-        for (var px = r() * gap; px < W; px += gap * (0.35 + r() * 1.3)) pine(c, px, line(px) + 3, o.pineH * H * (0.55 + r() * 0.9));
-      }
-      if (o.cabin) {                                                    // cabaña con la ventana encendida
-        var cx = W * 0.3, cy = line(cx) + 4;
-        c.fillRect(cx - 30, cy - 40, 60, 44);
-        c.beginPath(); c.moveTo(cx - 40, cy - 38); c.lineTo(cx, cy - 74); c.lineTo(cx + 40, cy - 38); c.closePath(); c.fill();
-        c.fillRect(cx + 14, cy - 82, 9, 26);
-        c.shadowColor = '#ffc46b'; c.shadowBlur = 18; c.fillStyle = '#ffc46b';
-        c.fillRect(cx - 9, cy - 28, 18, 18); c.shadowBlur = 0;
-      }
     });
   }
   function moonTex() {
@@ -253,11 +215,84 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
     });
   }
 
+  /* ---------- piezas con volumen ---------- */
+  // Loma: una plancha gruesa de pared a pared. Tiene cara de frente y un canto superior que se ve
+  // al mirar desde arriba o de costado, que es lo que la hace leer como algo sólido.
+  function addRidge(o, pines) {
+    var r = rng(o.seed), waves = [], i;
+    for (i = 0; i < 5; i++) waves.push({ f: (0.5 + r() * 0.9) * (i + 1) * o.rough, p: r() * 6.2832, a: 1 / (i * 1.6 + 1) });
+    function line(x) {
+      var u = (x + A) / 2, y = 0;
+      for (var k = 0; k < waves.length; k++) y += Math.sin(u * 6.2832 * waves[k].f + waves[k].p) * waves[k].a;
+      return 1 - 2 * (o.base - y * o.amp);
+    }
+    var N = 150, pos = [], col = [], idx = [];
+    var cTop = new THREE.Color(o.top), cBot = new THREE.Color(o.bottom), cEdge = new THREE.Color(o.edge);
+    var cBack = cEdge.clone().lerp(cTop, 0.6);
+    function v(x, y, z, c) { pos.push(x, y, z); col.push(c.r, c.g, c.b); }
+    for (i = 0; i <= N; i++) {
+      var x = -A + 2 * A * i / N, y = line(x), ym = Math.max(-1, y - 0.6);
+      v(x, y, o.z, cTop); v(x, ym, o.z, cBot); v(x, -1, o.z, cBot);     // cara de frente, con degradé
+      v(x, y, o.z, cEdge); v(x, y, o.z - o.t, cBack);                   // canto superior
+      if (i < N) {
+        var a = i * 5, b = a + 5;
+        idx.push(a, a + 1, b + 1, a, b + 1, b, a + 1, a + 2, b + 2, a + 1, b + 2, b + 1, a + 3, b + 3, b + 4, a + 3, b + 4, a + 4);
+      }
+    }
+    var g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    g.setIndex(idx);
+    world.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })));
+    if (o.pineH) {
+      var gap = o.pineGap * 2;
+      for (var px = -A + r() * gap; px < A; px += gap * (0.35 + r() * 1.3)) {
+        pines.push({ x: px, y: line(px) - 0.004, z: o.z - o.t * 0.5, h: o.pineH * 2 * (0.55 + r() * 0.9), c: o.top, yaw: r() * 6.2832 });
+      }
+    }
+    return line;
+  }
+  // Pinos: tres conos apilados cada uno, todos en una sola malla instanciada.
+  function addPines(pines) {
+    if (!pines.length) return;
+    var mesh = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 7), new THREE.MeshLambertMaterial({ flatShading: true }), pines.length * 3);
+    var d = new THREE.Object3D(), c = new THREE.Color(), n = 0;
+    pines.forEach(function (p) {
+      for (var i = 0; i < 3; i++) {
+        var rad = 0.34 * p.h * (0.5 + 0.25 * i), top = p.y + p.h - 0.26 * p.h * i;
+        d.position.set(p.x, top - 0.23 * p.h, p.z);
+        d.rotation.set(0, p.yaw + i, 0);
+        d.scale.set(rad, 0.46 * p.h, rad);
+        d.updateMatrix();
+        mesh.setMatrixAt(n, d.matrix); mesh.setColorAt(n, c.set(p.c)); n++;
+      }
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    world.add(mesh);
+  }
+  function addCabin(x, y, z, s, color) {
+    var w = 0.13 * s, h = 0.085 * s, d = 0.085 * s, roofH = 0.07 * s;
+    var mat = new THREE.MeshLambertMaterial({ color: color, flatShading: true });
+    var body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    body.position.set(x, y + h / 2, z); world.add(body);
+    var rg = new THREE.ConeGeometry(1, 1, 4); rg.rotateY(Math.PI / 4);
+    var roof = new THREE.Mesh(rg, mat);
+    roof.scale.set(w * 1.3 / 1.4142, roofH, d * 1.3 / 1.4142);
+    roof.position.set(x, y + h + roofH / 2, z); world.add(roof);
+    var ch = new THREE.Mesh(new THREE.BoxGeometry(0.02 * s, 0.06 * s, 0.02 * s), mat);
+    ch.position.set(x + w * 0.28, y + h + 0.035 * s, z); world.add(ch);
+    var win = new THREE.Mesh(new THREE.PlaneGeometry(0.034 * s, 0.034 * s), new THREE.MeshBasicMaterial({ color: 0xffc46b }));
+    win.position.set(x, y + h * 0.52, z + d / 2 + 0.002); world.add(win);
+    return [x, y + h * 0.52, z + d / 2 + 0.01];
+  }
+
   /* ---------- armado de la caja ---------- */
   function build() {
     var vw = stage.clientWidth || window.innerWidth, vh = stage.clientHeight || window.innerHeight;
     renderer.setSize(vw, vh, false);
     A = vw / vh;
+    EYE_DIST = Math.min(8, Math.max(2.5, (isTouch ? 330 : 600) / unitMm()));   // unos 33 cm en la mano, 60 cm frente a un monitor
     if (world) {
       scene.remove(world);
       world.traverse(function (o) {
@@ -276,18 +311,25 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
     quad([[-A, 1, 0], [-A, 1, -D], [A, 1, -D], [A, 1, 0]], flat, 0);          // techo
     quad([[-A, -1, -D], [A, -1, -D], [A, 1, -D], [-A, 1, -D]], new THREE.MeshBasicMaterial({ map: skyTex() }), 1);  // fondo: cielo
 
-    // Recortes de papel parados a distintas profundidades.
+    var s = Math.min(1, A / 0.46), glow = glowTex();
     var ridges = [
-      { z: -1.80, seed: 3,  base: 0.50, amp: 0.060, rough: 0.9, top: '#9483bd', bottom: '#d3a0a6', edge: '#b9a9dc' },
-      { z: -1.48, seed: 8,  base: 0.58, amp: 0.062, rough: 1.1, top: '#6d609f', bottom: '#a383a8', edge: '#9285c2' },
-      { z: -1.12, seed: 21, base: 0.67, amp: 0.058, rough: 1.3, top: '#48437d', bottom: '#73639a', edge: '#6c66a6', pineH: 0.035, pineGap: 0.045 },
-      { z: -0.74, seed: 34, base: 0.76, amp: 0.048, rough: 1.5, top: '#282b5a', bottom: '#423d74', edge: '#47497f', pineH: 0.06, pineGap: 0.07, cabin: true },
-      { z: -0.36, seed: 55, base: 0.87, amp: 0.032, rough: 1.8, top: '#0d1130', bottom: '#161b42', edge: '#262b58', pineH: 0.11, pineGap: 0.1 }
+      { z: -1.76, t: 0.06, seed: 3,  base: 0.50, amp: 0.060, rough: 0.9, top: '#9483bd', bottom: '#d3a0a6', edge: '#c3b4e4' },
+      { z: -1.44, t: 0.07, seed: 8,  base: 0.58, amp: 0.062, rough: 1.1, top: '#6d609f', bottom: '#a383a8', edge: '#a094cf' },
+      { z: -1.08, t: 0.09, seed: 21, base: 0.67, amp: 0.058, rough: 1.3, top: '#48437d', bottom: '#73639a', edge: '#7c76b6', pineH: 0.035, pineGap: 0.045 },
+      { z: -0.70, t: 0.11, seed: 34, base: 0.76, amp: 0.048, rough: 1.5, top: '#282b5a', bottom: '#423d74', edge: '#55579a', pineH: 0.06, pineGap: 0.07, cabin: true },
+      { z: -0.32, t: 0.14, seed: 55, base: 0.87, amp: 0.032, rough: 1.8, top: '#0d1130', bottom: '#161b42', edge: '#30366e', pineH: 0.11, pineGap: 0.1 }
     ];
-    ridges.forEach(function (o) { card(0, 0, o.z, 2 * A, 2, ridgeTex(o)); });
+    var pines = [];
+    ridges.forEach(function (o) {
+      var line = addRidge(o, pines);
+      if (o.cabin) {
+        var cx = -A * 0.4, w = addCabin(cx, line(cx) - 0.004, o.z - o.t * 0.5, s, 0x33366c);
+        card(w[0], w[1], w[2], 0.16 * s, 0.16 * s, glow, true);
+      }
+    });
+    addPines(pines);
 
     // Luna, nubes y estrella: cartulinas colgadas del techo con hilo.
-    var s = Math.min(1, A / 0.46);
     card(A * 0.34, 0.5, -1.92, 0.62 * s, 0.62 * s, moonTex());
     thread(A * 0.34, 0.5 + 0.12 * s, -1.92);
     [[-0.38, 0.6, -1.3, 0.46, 5, 'rgba(236,214,232,.95)'], [0.42, 0.78, -0.92, 0.4, 9, 'rgba(214,196,226,.95)'], [-0.12, 0.88, -0.18, 0.34, 14, 'rgba(190,176,214,.95)']]
@@ -300,7 +342,7 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
     thread(-A * 0.6, 0.36 + 0.06 * s, -0.55);
 
     // Luciérnagas: algunas quedan por delante de la pantalla.
-    var r = rng(77), glow = glowTex();
+    var r = rng(77);
     for (var i = 0; i < 14; i++) {
       var z = i < 3 ? 0.12 + r() * 0.3 : -1.7 + r() * 1.7;
       var spread = z > 0 ? 0.5 : 0.85;
@@ -314,32 +356,41 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
   var resizeTimer;
   window.addEventListener('resize', function () { clearTimeout(resizeTimer); resizeTimer = setTimeout(build, 150); });
 
-  /* ---------- punto de vista ---------- */
-  // target y cur son la dirección del ojo vista desde la pantalla, como seno del ángulo en cada eje.
+  /* ---------- dónde está el ojo ---------- */
+  // Modo manual (vaivén, dedo, mouse): target y cur son la dirección del ojo, como seno del ángulo por eje.
   var target = { x: 0.16, y: 0.1 }, cur = { x: 0.16, y: 0.1 };
-  var eye = { x: 0.5, y: 0.3, z: EYE_DIST };            // posición del ojo, en unidades de la escena
-  var camGoal = { x: 0, y: 0, z: EYE_DIST }, camLive = false, camSeen = 0;
-  var touched = false, dragging = false, gyroLive = false, Z0 = null;
+  var eye = { x: 0.8, y: 0.5, z: EYE_DIST };            // posición del ojo respecto de la pantalla, ya suavizada
+  var touched = false, dragging = false;
+  // Modo seguimiento (giroscopio, cámara o los dos): la cabeza se guarda como un punto fijo en el mundo, Pw.
+  // El giroscopio dice cómo está girado el teléfono (R) y con eso se sabe dónde queda ese punto respecto de
+  // la pantalla en cada instante; la cámara, cuando ve la cara, corrige el punto.
+  var ID = { X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] };
+  var Rnow = ID, Rhist = [], Pw = null, gyroLive = false, camLive = false, camLocked = false, camSeen = 0, outliers = 0;
+
   function clamp(v) { return v < -0.999 ? -0.999 : v > 0.999 ? 0.999 : v; }
-  function lim(v, m) { return v < -m ? -m : v > m ? m : v; }
-  function screenAngle() {
-    return (screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle : (window.orientation || 0);
+  function dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+  function len(a) { return Math.sqrt(dot(a, a)); }
+  function toWorld(R, v) {                               // teléfono -> mundo
+    return [R.X[0] * v[0] + R.Y[0] * v[1] + R.Z[0] * v[2], R.X[1] * v[0] + R.Y[1] * v[1] + R.Z[1] * v[2], R.X[2] * v[0] + R.Y[2] * v[1] + R.Z[2] * v[2]];
   }
+  function toDevice(R, w) { return [dot(R.X, w), dot(R.Y, w), dot(R.Z, w)]; }   // mundo -> teléfono
+  function screenAngle() {
+    return ((screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle : (window.orientation || 0)) * RAD;
+  }
+  function devToScreen(v) { var a = screenAngle(), c = Math.cos(a), s = Math.sin(a); return [v[0] * c - v[1] * s, v[0] * s + v[1] * c, v[2]]; }
+  function screenToDev(v) { var a = screenAngle(), c = Math.cos(a), s = Math.sin(a); return [v[0] * c + v[1] * s, -v[0] * s + v[1] * c, v[2]]; }
+  function recenter() { Pw = toWorld(Rnow, screenToDev([0, 0, EYE_DIST])); }
 
   function frame(t) {
     var gx, gy, gz, k;
-    if (camLive) {
-      // Cámara: posición real de la cabeza. Si se pierde la cara, vuelve despacio al centro.
-      if (t - camSeen > 1500) { camGoal.x *= 0.97; camGoal.y *= 0.97; camGoal.z += (EYE_DIST - camGoal.z) * 0.03; }
-      gx = camGoal.x; gy = camGoal.y; gz = camGoal.z; k = 0.3;
+    if ((gyroLive || camLive) && Pw) {
+      var h = devToScreen(toDevice(Rnow, Pw));
+      gx = h[0]; gy = h[1]; gz = h[2]; k = gyroLive ? 0.6 : 0.35;
     } else {
-      if (!touched && !gyroLive && !reduceMotion) {     // vaivén suave hasta que alguien lo mueva
-        target.x = Math.sin(t / 2400) * 0.3; target.y = 0.06 + Math.cos(t / 3100) * 0.18;
+      if (!touched && !reduceMotion) {                   // vaivén suave hasta que alguien lo mueva
+        target.x = Math.sin(t / 2400) * 0.22; target.y = 0.05 + Math.cos(t / 3100) * 0.14;
       }
-      var kk = gyroLive ? 0.3 : 0.12;
-      cur.x += (target.x - cur.x) * kk; cur.y += (target.y - cur.y) * kk;
-      // Sin topes: el ojo queda a distancia fija y en el ángulo real. Casi de canto, la ventana
-      // se aplasta y solo se ve la pared de enfrente, como en una caja de verdad.
+      cur.x += (target.x - cur.x) * 0.12; cur.y += (target.y - cur.y) * 0.12;
       gx = EYE_DIST * cur.x; gy = EYE_DIST * cur.y;
       gz = EYE_DIST * Math.sqrt(Math.max(0.0006, 1 - cur.x * cur.x - cur.y * cur.y));
       k = 0.6;
@@ -347,8 +398,9 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
     eye.x += (gx - eye.x) * k; eye.y += (gy - eye.y) * k; eye.z += (gz - eye.z) * k;
 
     // Perspectiva fuera de eje: la pantalla es una ventana fija y la cámara 3D es el ojo que se mueve.
+    // No hay topes: casi de canto, la ventana se aplasta y se ve solo la pared de enfrente.
     var ex = eye.x, ey = eye.y, ez = Math.max(0.06, eye.z);
-    var n = Math.min(0.05, ez * 0.5), far = 40;
+    var n = Math.min(0.05, ez * 0.5), far = 60;
     camera.position.set(ex, ey, ez);
     camera.updateMatrixWorld();
     camera.projectionMatrix.makePerspective((-A - ex) * n / ez, (A - ex) * n / ez, (1 - ey) * n / ez, (-1 - ey) * n / ez, n, far);
@@ -384,23 +436,30 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
   window.addEventListener('pointerup', release);
   window.addEventListener('pointercancel', release);
 
-  // Giroscopio: orientación completa del teléfono. Se supone que la cabeza queda quieta donde estaba al
-  // recentrar; al girar el teléfono, ese punto se corre respecto de la pantalla y ese es el ojo.
+  /* ---------- giroscopio ---------- */
   function onTilt(e) {
     if (e.gamma == null || e.beta == null) return;
     var a = (e.alpha || 0) * RAD, b = e.beta * RAD, g = e.gamma * RAD;
     var cA = Math.cos(a), sA = Math.sin(a), cB = Math.cos(b), sB = Math.sin(b), cG = Math.cos(g), sG = Math.sin(g);
     // Ejes del teléfono en el mundo (columnas de la matriz Z-X'-Y'' del estándar).
-    var X = [cA * cG - sA * sB * sG, cG * sA + cA * sB * sG, -cB * sG];
-    var Y = [-cB * sA, cA * cB, sB];
-    var Z = [cG * sA * sB + cA * sG, sA * sG - cA * cG * sB, cB * cG];
-    if (!Z0) Z0 = Z;
-    var dx = X[0] * Z0[0] + X[1] * Z0[1] + X[2] * Z0[2];
-    var dy = Y[0] * Z0[0] + Y[1] * Z0[1] + Y[2] * Z0[2];
-    var ang = screenAngle() * RAD;
-    target.x = clamp(dx * Math.cos(ang) - dy * Math.sin(ang));
-    target.y = clamp(dx * Math.sin(ang) + dy * Math.cos(ang));
-    if (!gyroLive) { gyroLive = true; refreshUi(); }
+    var R = {
+      X: [cA * cG - sA * sB * sG, cG * sA + cA * sB * sG, -cB * sG],
+      Y: [-cB * sA, cA * cB, sB],
+      Z: [cG * sA * sB + cA * sG, sA * sG - cA * cG * sB, cB * cG]
+    };
+    if (!gyroLive) {
+      // Primer dato: lo que ya se sabía de la cabeza (si la cámara venía sola) pasa al nuevo sistema de ejes.
+      var h = Pw ? toDevice(Rnow, Pw) : screenToDev([0, 0, EYE_DIST]);
+      Rnow = R; Pw = toWorld(R, h);
+      gyroLive = true; refreshUi();
+    }
+    Rnow = R;
+    Rhist.push({ t: performance.now(), R: R });
+    if (Rhist.length > 40) Rhist.shift();
+  }
+  function orientationAt(t) {                            // cómo estaba girado el teléfono en el instante t
+    for (var i = Rhist.length - 1; i >= 0; i--) if (Rhist[i].t <= t) return Rhist[i].R;
+    return Rhist.length ? Rhist[0].R : Rnow;
   }
   function listenTilt() {
     window.addEventListener('deviceorientation', onTilt);
@@ -408,36 +467,54 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
       if (!gyroLive && !camLive) statusEl.textContent = 'No llegan datos del sensor. Arrastrá con el dedo.';
     }, 2500);
   }
-  centerBtn.addEventListener('click', function () { Z0 = null; });
-  window.addEventListener('orientationchange', function () { Z0 = null; });
+  centerBtn.addEventListener('click', recenter);
 
-  /* ---------- cámara: seguir la cabeza ---------- */
+  /* ---------- cámara: dónde está la cabeza de verdad ---------- */
   var MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
   var MODEL = 'models/blaze_face_short_range.tflite';
-  var IPD_MM = 63;      // distancia típica entre pupilas; con eso se saca la escala real de la imagen
-  var CAM_F = 0.66;     // distancia focal de la cámara frontal, como fracción del lado largo de la imagen
+  var IPD_MM = 63;      // distancia típica entre pupilas: da la escala real
+  var CAM_F = 0.75;     // distancia focal de la cámara frontal, como fracción del lado largo de la imagen
+  var CAM_LAT = 80;     // ms que tarda una imagen de la cámara en llegar a la página
   var detector = null, camStream = null, lastVT = -1, camNote = '';
 
-  function camOffset() {                                 // dónde está la cámara respecto del centro de la pantalla
-    var ang = screenAngle();
-    if (!isTouch || ang === 0) return [0, 1.06];
-    if (ang === 90) return [-A - 0.06, 0];
-    if (ang === 270 || ang === -90) return [A + 0.06, 0];
-    return [0, -1.06];
+  function camOffset() {                                 // posición de la cámara respecto del centro de la escena
+    var vh = stage.clientHeight || window.innerHeight, a = Math.round(screenAngle() / RAD);
+    if (!isTouch) return [0, 1.08];
+    if (a === 0) {
+      // En vertical la página no ocupa toda la pantalla: arriba quedan la barra de estado y la del navegador.
+      var topBars = Math.max(0, (screen.height || vh) - vh) * 0.62;
+      return [0, (topBars + vh / 2 - 25) / (vh / 2)];
+    }
+    if (a === 90) return [-A - 0.1, 0];
+    if (a === 270 || a === -90) return [A + 0.1, 0];
+    return [0, -1.1];
   }
   function onFace(kp) {
-    var W = video.videoWidth, H = video.videoHeight;
-    var rx = kp[0].x * W, ry = kp[0].y * H, lx = kp[1].x * W, ly = kp[1].y * H;
-    var ipd = Math.sqrt((lx - rx) * (lx - rx) + (ly - ry) * (ly - ry));
-    if (!(ipd > 3)) return;
-    var mm = IPD_MM / ipd;                               // milímetros por píxel a la distancia de la cara
-    var unit = (stage.clientHeight || window.innerHeight) * (isTouch ? 0.16 : 0.2646) / 2;   // mm por unidad de escena
-    var off = camOffset();
-    // La imagen de la cámara frontal no viene espejada: lo que está a tu derecha aparece a la izquierda.
-    camGoal.x = lim(-((rx + lx) / 2 - W / 2) * mm / unit + off[0], 8);
-    camGoal.y = lim(-((ry + ly) / 2 - H / 2) * mm / unit + off[1], 8);
-    camGoal.z = Math.min(16, Math.max(0.3, CAM_F * Math.max(W, H) * mm / unit));
+    var W = video.videoWidth, H = video.videoHeight, f = CAM_F * Math.max(W, H);
+    // Rayo desde la cámara hacia cada ojo. La imagen no viene espejada: lo que está a tu derecha sale a la izquierda.
+    function ray(p) { var x = -(p.x * W - W / 2) / f, y = -(p.y * H - H / 2) / f, n = Math.sqrt(x * x + y * y + 1); return [x / n, y / n, 1 / n]; }
+    var a = ray(kp[0]), b = ray(kp[1]);
+    var phi = Math.acos(Math.min(1, dot(a, b)));         // ángulo entre los dos ojos visto desde la cámara
+    if (!(phi > 0.001)) return;
+    var range = IPD_MM / phi;                            // distancia a la cara, en mm
+    if (range < 120 || range > 1100) return;
+    var mid = [a[0] + b[0], a[1] + b[1], a[2] + b[2]], ml = len(mid), u = unitMm(), off = camOffset();
+    var m = [mid[0] / ml * range / u + off[0], mid[1] / ml * range / u + off[1], mid[2] / ml * range / u];
+    var mw = toWorld(orientationAt(performance.now() - CAM_LAT), screenToDev(m));
     camSeen = performance.now();
+    if (!Pw || !camLocked) { Pw = mw; camLocked = true; outliers = 0; return; }
+    var pr = len(Pw), mr = len(mw);
+    var ang = Math.acos(Math.max(-1, Math.min(1, dot(Pw, mw) / (pr * mr))));
+    if (ang > 0.45) {                                    // lectura que no cierra con lo que dice el giroscopio:
+      if (++outliers < 8) return;                        // se ignora, salvo que insista (la cabeza se movió de verdad)
+      Pw = mw; outliers = 0; return;
+    }
+    outliers = 0;
+    // El giroscopio manda en lo rápido; la cámara corrige de a poco la dirección y, más despacio, la distancia.
+    var kd = gyroLive ? 0.2 : 0.45, kr = gyroLive ? 0.06 : 0.15;
+    var d = [Pw[0] / pr + kd * (mw[0] / mr - Pw[0] / pr), Pw[1] / pr + kd * (mw[1] / mr - Pw[1] / pr), Pw[2] / pr + kd * (mw[2] / mr - Pw[2] / pr)];
+    var dl = len(d), r = Math.min(16, Math.max(1.5, pr + kr * (mr - pr)));
+    Pw = [d[0] / dl * r, d[1] / dl * r, d[2] / dl * r];
   }
   function camLoop() {
     if (!camLive) return;
@@ -448,20 +525,23 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
       if (res && res.detections && res.detections.length) {
         var best = null, area = -1;
         res.detections.forEach(function (d) {
-          var b = d.boundingBox, ar = b ? b.width * b.height : 0;
-          if (ar > area && d.keypoints && d.keypoints.length >= 2) { area = ar; best = d; }
+          var bb = d.boundingBox, ar = bb ? bb.width * bb.height : 0;
+          var score = d.categories && d.categories.length ? d.categories[0].score : 1;
+          if (score >= 0.6 && ar > area && d.keypoints && d.keypoints.length >= 2) { area = ar; best = d; }
         });
         if (best) onFace(best.keypoints);
       }
     }
-    var note = performance.now() - camSeen < 1200
-      ? 'Siguiendo tu cabeza: movete o girá el teléfono. La imagen se procesa en el teléfono y no se envía a ningún lado.'
-      : 'No encuentro tu cara. Poné el teléfono de frente y con algo de luz.';
+    var seen = performance.now() - camSeen < 2500, note;
+    if (seen) note = gyroLive ? 'Cámara y giroscopio juntos. La imagen se procesa en el teléfono y no se envía a ningún lado.'
+                              : 'Siguiendo tu cabeza. La imagen se procesa en el teléfono y no se envía a ningún lado.';
+    else note = gyroLive ? 'No veo tu cara: sigo con el giroscopio desde la última posición.'
+                         : 'No encuentro tu cara. Poné el teléfono de frente y con algo de luz.';
     if (note !== camNote) { camNote = note; statusEl.textContent = note; }
     requestAnimationFrame(camLoop);
   }
   function stopCam() {
-    camLive = false; camNote = '';
+    camLive = false; camLocked = false; camNote = '';
     if (camStream) camStream.getTracks().forEach(function (tr) { tr.stop(); });
     camStream = null; video.srcObject = null;
     camBtn.disabled = false;
@@ -469,6 +549,7 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
   }
   camBtn.addEventListener('click', function () {
     camBtn.disabled = true;
+    if (canAskMotion && !motionAsked) askMotion();        // los dos permisos salen del mismo toque
     statusEl.textContent = 'Pidiendo permiso para la cámara…';
     navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false })
       .then(function (stream) {
@@ -488,7 +569,8 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
         });
       })
       .then(function (d) {
-        detector = d; camLive = true; camSeen = performance.now(); camNote = '';
+        detector = d; camLive = true; camLocked = false; camSeen = performance.now(); camNote = '';
+        if (!Pw) recenter();
         refreshUi(); camLoop();
       })
       .catch(function (err) {
@@ -502,7 +584,6 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
 
   /* ---------- qué se ofrece según dónde corre la página ---------- */
   var framed; try { framed = window.self !== window.top; } catch (err) { framed = true; }
-  var isTouch = (navigator.maxTouchPoints || 0) > 0;
   var DOE = window.DeviceOrientationEvent;
   var canAskMotion = !framed && DOE && typeof DOE.requestPermission === 'function', motionAsked = false;
   var canCam = !framed && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function';
@@ -512,8 +593,10 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
     centerBtn.hidden = camLive || !gyroLive;
     camBtn.hidden = camLive || !canCam;
     camOffBtn.hidden = !camLive;
-    if (camLive) return;                                 // en modo cámara el texto lo maneja camLoop
-    if (gyroLive) statusEl.textContent = 'Girá el teléfono: casi de canto se ve solo la pared.';
+    if (camLive) return;                                 // con la cámara prendida el texto lo maneja camLoop
+    if (gyroLive) statusEl.textContent = canCam
+      ? 'Solo giroscopio: supone que mirás de frente. Con “Seguir mi cabeza” se ajusta a donde están tus ojos.'
+      : 'Girá el teléfono: casi de canto se ve solo la pared.';
     else if (framed) statusEl.textContent = isTouch
       ? 'Arrastrá con el dedo para mirar dentro de la caja. El giroscopio y la cámara funcionan con esta página alojada en un sitio https propio.'
       : 'Mové el mouse para mirar dentro de la caja.';
@@ -522,19 +605,21 @@ body{background:radial-gradient(60% 45% at 50% 50%,var(--glow),var(--dusk) 45%,v
   }
 
   // iOS: el permiso de movimiento solo se puede pedir desde un toque.
-  motionBtn.addEventListener('click', function () {
+  function askMotion() {
     DOE.requestPermission().then(function (state) {
       motionAsked = true; refreshUi();
       if (state === 'granted') listenTilt();
-      else statusEl.textContent = 'Permiso denegado. Para volver a pedirlo, cerrá la pestaña y abrila de nuevo. Mientras tanto, arrastrá con el dedo.';
+      else if (!camLive) statusEl.textContent = 'Permiso denegado. Para volver a pedirlo, cerrá la pestaña y abrila de nuevo. Mientras tanto, arrastrá con el dedo.';
     }).catch(function () {
-      statusEl.textContent = 'El sensor necesita una página https. Mientras tanto, arrastrá con el dedo.';
+      if (!camLive) statusEl.textContent = 'El sensor necesita una página https. Mientras tanto, arrastrá con el dedo.';
     });
-  });
+  }
+  motionBtn.addEventListener('click', askMotion);
   refreshUi();
   if (!framed && !canAskMotion && DOE && isTouch) listenTilt();   // Android y otros: no piden permiso
 
-  window.__diorama = { eye: eye, camGoal: camGoal };     // para revisar valores desde la consola
+  // Para revisar valores desde la consola.
+  window.__diorama = { eye: eye, head: function () { return Pw ? devToScreen(toDevice(Rnow, Pw)) : null; }, gyro: function () { return gyroLive; } };
   build();
   requestAnimationFrame(frame);
 })();
